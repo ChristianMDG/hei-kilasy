@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.sql.Date;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -32,31 +33,53 @@ public class GradeReport {
         Map<String, Object> student = students.get(0);
 
         List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                "SELECT e.title, e.deadline, e.max_points, s.id AS submission_id, s.submitted_at, s.raw_points, s.feedback "
+                "SELECT e.title, e.deadline, e.duration_minutes, e.max_points, s.id AS submission_id, s.submitted_at, "
+                        + "s.raw_points, s.feedback, es.started_at "
                         + "FROM exercise e LEFT JOIN submission s ON s.exercise_id = e.id AND s.student_id = ? "
-                        + "ORDER BY e.deadline",
-                studentId);
+                        + "LEFT JOIN exercise_start es ON es.exercise_id = e.id AND es.student_id = ? "
+                        + "ORDER BY e.deadline, e.id",
+                studentId, studentId);
 
         List<Map<String, Object>> lines = new ArrayList<>();
         BigDecimal total = BigDecimal.ZERO;
         int graded = 0;
         for (Map<String, Object> row : rows) {
             Map<String, Object> line = new LinkedHashMap<>();
-            LocalDate deadline = ((Date) row.get("deadline")).toLocalDate();
+            Date deadlineDate = (Date) row.get("deadline");
+            LocalDate deadline = deadlineDate == null ? null : deadlineDate.toLocalDate();
+            Integer durationMinutes = (Integer) row.get("duration_minutes");
             line.put("exercise", row.get("title"));
             line.put("deadline", deadline);
+            if (durationMinutes != null) {
+                line.put("durationMinutes", durationMinutes);
+            }
 
             if (row.get("submission_id") == null) {
-                if (deadline.isBefore(LocalDate.now())) {
+                if (deadline != null && deadline.isBefore(LocalDate.now())) {
                     line.put("status", "NON RENDU");
                 } else {
                     line.put("status", "À RENDRE");
+                }
+                if (durationMinutes != null) {
+                    line.put("timeUsedMinutes", null);
+                    line.put("timeUsed", null);
                 }
                 line.put("grade", null);
             } else {
                 LocalDateTime submittedAt = ((Timestamp) row.get("submitted_at")).toLocalDateTime();
                 line.put("submittedAt", submittedAt);
-                line.put("late", submittedAt.toLocalDate().isAfter(deadline));
+                line.put("late", deadline != null && submittedAt.toLocalDate().isAfter(deadline));
+                if (durationMinutes != null) {
+                    Timestamp started = (Timestamp) row.get("started_at");
+                    if (started == null) {
+                        line.put("timeUsedMinutes", null);
+                        line.put("timeUsed", null);
+                    } else {
+                        Duration used = Duration.between(started.toLocalDateTime(), submittedAt);
+                        line.put("timeUsedMinutes", used.toMinutes());
+                        line.put("timeUsed", (used.getSeconds() / 60) + " min " + (used.getSeconds() % 60) + " s");
+                    }
+                }
                 if (row.get("raw_points") == null) {
                     line.put("status", "EN ATTENTE DE CORRECTION");
                     line.put("grade", null);
@@ -65,7 +88,8 @@ public class GradeReport {
                     BigDecimal maxPoints = (BigDecimal) row.get("max_points");
                     // late penalty: -10% per started day late, capped at -50% (deadline = end of that day).
                     // Keep in sync with the 3 other places that compute the grade.
-                    long daysLate = java.time.temporal.ChronoUnit.DAYS.between(deadline, submittedAt.toLocalDate());
+                    long daysLate = deadline == null ? 0
+                            : java.time.temporal.ChronoUnit.DAYS.between(deadline, submittedAt.toLocalDate());
                     BigDecimal penaltyPercent = BigDecimal.valueOf(Math.min(Math.max(daysLate, 0) * 10, 50));
                     BigDecimal grade = rawPoints.multiply(new BigDecimal("20"))
                             .multiply(BigDecimal.valueOf(100).subtract(penaltyPercent))

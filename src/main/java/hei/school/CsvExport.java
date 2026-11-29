@@ -34,11 +34,13 @@ public class CsvExport {
             if (row.get("raw_points") != null) {
                 BigDecimal rawPoints = (BigDecimal) row.get("raw_points");
                 BigDecimal maxPoints = (BigDecimal) row.get("max_points");
-                java.time.LocalDate deadline = ((java.sql.Date) row.get("deadline")).toLocalDate();
+                java.sql.Date deadlineDate = (java.sql.Date) row.get("deadline");
+                java.time.LocalDate deadline = deadlineDate == null ? null : deadlineDate.toLocalDate();
                 java.time.LocalDateTime submittedAt = ((java.sql.Timestamp) row.get("submitted_at")).toLocalDateTime();
                 // late penalty: -10% per started day late, capped at -50% (deadline = end of that day).
                 // Keep in sync with the 3 other places that compute the grade.
-                long daysLate = java.time.temporal.ChronoUnit.DAYS.between(deadline, submittedAt.toLocalDate());
+                long daysLate = deadline == null ? 0
+                        : java.time.temporal.ChronoUnit.DAYS.between(deadline, submittedAt.toLocalDate());
                 BigDecimal penaltyPercent = BigDecimal.valueOf(Math.min(Math.max(daysLate, 0) * 10, 50));
                 BigDecimal grade = rawPoints.multiply(new BigDecimal("20"))
                         .multiply(BigDecimal.valueOf(100).subtract(penaltyPercent))
@@ -51,7 +53,7 @@ public class CsvExport {
                     .append(row.get("email")).append(';')
                     .append(row.get("cohort")).append(';')
                     .append(row.get("title")).append(';')
-                    .append(row.get("deadline")).append(';')
+                    .append(row.get("deadline") == null ? "" : row.get("deadline")).append(';')
                     .append(row.get("submitted_at")).append(';')
                     .append(Boolean.TRUE.equals(row.get("late")) ? "oui" : "non").append(';')
                     .append(note).append('\n');

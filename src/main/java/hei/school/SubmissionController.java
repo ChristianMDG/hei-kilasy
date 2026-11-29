@@ -61,9 +61,29 @@ public class SubmissionController {
             return ResponseEntity.status(409).body(Map.of("error", "Cet étudiant a déjà soumis cet exercice"));
         }
 
-        LocalDate deadline = ((java.sql.Date) exercises.get(0).get("deadline")).toLocalDate();
+        java.sql.Date deadlineDate = (java.sql.Date) exercises.get(0).get("deadline");
+        LocalDate deadline = deadlineDate == null ? null : deadlineDate.toLocalDate();
+        Integer durationMinutes = (Integer) exercises.get(0).get("duration_minutes");
         LocalDateTime now = LocalDateTime.now();
-        boolean late = now.toLocalDate().isAfter(deadline);
+        LocalDateTime startedAt = null;
+        LocalDateTime endsAt = null;
+        if (durationMinutes != null) {
+            List<Timestamp> starts = jdbcTemplate.queryForList(
+                    "SELECT started_at FROM exercise_start WHERE exercise_id = ? AND student_id = ?",
+                    Timestamp.class, id, studentId);
+            if (starts.isEmpty()) {
+                return ResponseEntity.unprocessableEntity()
+                        .body(Map.of("error", "L'exercice doit être ouvert avant de soumettre"));
+            }
+            startedAt = starts.get(0).toLocalDateTime();
+            endsAt = startedAt.plusMinutes(durationMinutes);
+            if (!now.isBefore(endsAt)) {
+                return ResponseEntity.unprocessableEntity()
+                        .body(Map.of("error", "Le délai de " + durationMinutes
+                                + (durationMinutes > 1 ? " minutes est écoulé" : " minute est écoulé")));
+            }
+        }
+        boolean late = deadline != null && now.toLocalDate().isAfter(deadline);
 
         jdbcTemplate.update(
                 "INSERT INTO submission (exercise_id, student_id, content, repo_url, submitted_at) VALUES (?, ?, ?, ?, ?)",
@@ -74,6 +94,10 @@ public class SubmissionController {
         result.put("id", submissionId);
         result.put("submittedAt", now);
         result.put("late", late);
+        if (startedAt != null) {
+            result.put("timeUsedMinutes", java.time.Duration.between(startedAt, now).toMinutes());
+            result.put("endsAt", endsAt);
+        }
         result.put("message", late ? "Soumission enregistrée, mais en retard" : "Soumission enregistrée");
         return ResponseEntity.status(201).body(result);
     }
@@ -87,7 +111,8 @@ public class SubmissionController {
             return ResponseEntity.status(404).body(Map.of("error", "Soumission introuvable"));
         }
         Map<String, Object> row = rows.get(0);
-        LocalDate deadline = ((java.sql.Date) row.get("deadline")).toLocalDate();
+        java.sql.Date deadlineDate = (java.sql.Date) row.get("deadline");
+        LocalDate deadline = deadlineDate == null ? null : deadlineDate.toLocalDate();
         LocalDateTime submittedAt = ((Timestamp) row.get("submitted_at")).toLocalDateTime();
 
         Map<String, Object> result = new HashMap<>();
@@ -97,13 +122,14 @@ public class SubmissionController {
         result.put("content", row.get("content"));
         result.put("repoUrl", row.get("repo_url"));
         result.put("submittedAt", submittedAt);
-        result.put("late", submittedAt.toLocalDate().isAfter(deadline));
+        result.put("late", deadline != null && submittedAt.toLocalDate().isAfter(deadline));
         if (row.get("raw_points") != null) {
             BigDecimal rawPoints = (BigDecimal) row.get("raw_points");
             BigDecimal maxPoints = (BigDecimal) row.get("max_points");
             // late penalty: -10% per started day late, capped at -50% (deadline = end of that day).
             // Keep in sync with the 3 other places that compute the grade.
-            long daysLate = java.time.temporal.ChronoUnit.DAYS.between(deadline, submittedAt.toLocalDate());
+            long daysLate = deadline == null ? 0
+                    : java.time.temporal.ChronoUnit.DAYS.between(deadline, submittedAt.toLocalDate());
             BigDecimal penaltyPercent = BigDecimal.valueOf(Math.min(Math.max(daysLate, 0) * 10, 50));
             BigDecimal grade = rawPoints.multiply(new BigDecimal("20"))
                     .multiply(BigDecimal.valueOf(100).subtract(penaltyPercent))
@@ -143,13 +169,15 @@ public class SubmissionController {
         jdbcTemplate.update("UPDATE submission SET raw_points = ?, feedback = ?, graded_at = now() WHERE id = ?",
                 rawPoints, feedback, id);
 
-        LocalDate deadline = ((java.sql.Date) row.get("deadline")).toLocalDate();
+        java.sql.Date deadlineDate = (java.sql.Date) row.get("deadline");
+        LocalDate deadline = deadlineDate == null ? null : deadlineDate.toLocalDate();
         LocalDateTime submittedAt = ((Timestamp) row.get("submitted_at")).toLocalDateTime();
-        boolean late = submittedAt.toLocalDate().isAfter(deadline);
+        boolean late = deadline != null && submittedAt.toLocalDate().isAfter(deadline);
 
         // late penalty: -10% per started day late, capped at -50% (deadline = end of that day).
         // Keep in sync with the 3 other places that compute the grade.
-        long daysLate = java.time.temporal.ChronoUnit.DAYS.between(deadline, submittedAt.toLocalDate());
+        long daysLate = deadline == null ? 0
+                : java.time.temporal.ChronoUnit.DAYS.between(deadline, submittedAt.toLocalDate());
         BigDecimal penaltyPercent = BigDecimal.valueOf(Math.min(Math.max(daysLate, 0) * 10, 50));
         BigDecimal grade = rawPoints.multiply(new BigDecimal("20"))
                 .multiply(BigDecimal.valueOf(100).subtract(penaltyPercent))
